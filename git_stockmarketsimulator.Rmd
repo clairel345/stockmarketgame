@@ -1,0 +1,465 @@
+---
+title: "Stock Market Simulator"
+date: "2026-11-25"
+output: html_document
+runtime: shiny
+---
+
+```{r}
+library(shiny)
+library(ggplot2) # aesthetic graphs 
+library(readr) # reads large datasets aka ours
+library(stringr)
+install.packages("rsconnect")
+
+write.csv(stocks, "amd_stocks.csv", row.names = FALSE) # 2022 - 2025, cleaned
+stock <- read.csv("amd_stocks.csv")
+```
+
+
+```{r}
+#  the ui for the stock trading simulator.
+
+ui <- fluidPage(
+    # css controls the appearance of the interface.
+    tags$head(
+      tags$style(
+        HTML("
+          body {
+            background: whitesmoke;
+            font-family: Arial, sans-serif;
+          }
+          .topbar {
+            background: lightseagreen;
+            color: white;
+            padding: 20px;
+            border-radius: 10px;
+            margin-top: 15px;
+          }
+          .card-box, .metric {
+            background: white;
+            padding: 15px;
+            margin: 15px 0;
+            border: 1px solid lightgray;
+            border-radius: 10px;
+            box-shadow: 0 2px 5px lightgray;
+          }
+  
+          .metric-label, .help-text {
+            color: gray;
+            font-size: 13px;
+          }
+          .metric-value {
+            font-size: 24px;
+            font-weight: bold;
+          }
+          .btn {
+            border-radius: 6px;
+            font-weight: bold;
+            margin-bottom: 5px;
+          }
+          #end {
+            background: #555555;
+            color: white;
+          }
+          #cost {
+            font-weight: bold;
+            margin-bottom: 15px;
+          }
+          #buy {
+            background: green;
+            color: white;
+          }
+          #sell {
+            background: red;
+            color: white;
+          }
+          #start {
+            background: blue;
+            color: white;
+          }
+          .status-text {
+            background: lightblue;
+            padding: 12px;
+            border-radius: 6px;
+          }
+        ")
+      )
+    ),
+    
+    # header displays the game name and starting conditions.
+    div(class = "topbar",
+      h1("S&P 500 Trading Simulator"),
+      p("AMD Trading | Starting cash: $10,000 | Simulated market prices")
+    ),
+    
+    fluidRow(
+    # i divided the ui into two columns,  trading controls on the left
+    # and the market graph and portfolio on the right.
+    column(4,
+      div(class = "card-box",
+          h3("Trade Stocks"),
+          p(class = "help-text",
+          "Start with $10,000 and try to finish with a positive profit."),
+          # instructions explain how to play the game.
+          tags$ol(
+            tags$li("Click START to open the market."),
+            tags$li("Choose the number of shares to trade."),
+            tags$li("Click BUY or SELL as prices change."),
+            tags$li("Click END GAME or wait for the market to close.")
+          ),
+          hr(),
+
+          # the player selects the number of whole shares to trade. This input connects to buy and sell functuiosn
+          numericInput("quantity", "Number of shares",
+                       value = 10, min = 1, step = 1, width = "100%"),
+
+          # displays the estimated trade value using quantity and current price.
+          textOutput("cost"),
+
+          # places buy and selL side by side for easier trading.
+          fluidRow(
+            column(6, actionButton("buy", "BUY", width = "100%")),
+            column(6, actionButton("sell", "SELL", width = "100%"))
+          ),
+
+          br(),
+
+          # Allows the player to start or end the trading session.
+          fluidRow(
+            column(6, actionButton("start", "START", width = "100%")),
+            column(6, actionButton("end", "END GAME", width = "100%"))
+          ),
+
+          hr(),
+
+          # displays feedback from server, including successful trades, insufficient cash, and the game result.
+          h4("Game Status"),
+          div(class = "status-text", textOutput("message"))
+      ) 
+    ),
+    
+    
+    # graph and portfolio on the right
+    column(8,
+      # displays completed interactive price graph in the UI. 
+      div(class = "card-box",
+          h3("Market Replay"),
+          textOutput("date"),
+          plotOutput("distPlot", height = "310px", width = "100%"),
+          p(class = "help-text",
+            "The line shows the simulated AMD stock price at 15-minute intervals.")
+      ),
+
+      # I created metric boxes to organize the portfolio values, these update automatically using the existing server outputs.
+      h3("My Portfolio"),
+
+      # displays the current price and total account value (cash plus shares).
+      fluidRow(
+        column(6, div(class = "metric",
+                      div(class = "metric-label", "Current Price"),
+                      div(class = "metric-value", textOutput("price")))),
+        column(6, div(class = "metric",
+                      div(class = "metric-label", "Account Value"),
+                      div(class = "metric-value", textOutput("balance"))))
+      ),
+
+      # displays available cash and the number of shares owned.
+      fluidRow(
+        column(6, div(class = "metric",
+                      div(class = "metric-label", "Available Cash"),
+                      div(class = "metric-value", textOutput("cash")))),
+        column(6, div(class = "metric",
+                      div(class = "metric-label", "Shares Owned"),
+                      div(class = "metric-value", textOutput("shares"))))
+      ),
+
+      # profit/loss, total profit, and market progress
+      fluidRow(
+            column(6, div(class = "metric",
+            div(class = "metric-label", "Current Profit / Loss"),
+            div(class = "metric-value", textOutput("pnl"))
+            )),
+
+            column(6, div(class = "metric",
+            div(class = "metric-label", "Total Realized Profit"),
+            div(class = "metric-value", textOutput("totalpnl"))
+  ))
+) 
+    )     
+  )       
+)         
+
+
+server <- function(input, output, session) {
+  
+
+    timer <- reactiveTimer(500) # timer every .5 secs
+    
+    # how the graph can be interactive
+    graph <- reactiveValues(index = 0, running = FALSE)
+    
+    observeEvent(timer(), {
+      if (graph$running) {
+        if (graph$index < 29) {
+          graph$index <- graph$index + 1
+        } 
+        else {
+          graph$running <- FALSE
+        }
+      }
+    })
+    
+    # Price chart
+    hours <- 6:13  
+    output$distPlot <- renderPlot({
+      req(graph$index > 0)
+      ggplot(data = newStocks[1:graph$index, ], aes(x = id, y = close)) +
+      geom_point(color = "black", size = 3) +
+      geom_line(color = "black", size = 1.5) +
+      scale_x_continuous(limits = c(1, 29),
+                       breaks = seq(1, 29, by = 4),
+                       labels = paste0(hours, ":00")) +
+      scale_y_continuous(limits = range(newStocks$close)) +
+      labs(title = "Price Chart", x = "Times", y = "Price")
+    })
+    
+    # balance includes realized and unrealized gains/losses 
+    balance <- reactive({
+      price <- current_price()
+      values$cash + values$shares * price
+    })
+
+    # Total REALIZED profit does not include unrealized gains/losses 
+    total_profit <- reactive({
+      values$cash + values$cost_basis - 10000 
+    })
+
+    # Unrealized profit/loss on the shares still held.
+    pnl <- reactive({
+      price <- current_price()
+      values$shares * price - values$cost_basis
+    })
+  
+
+    values <- reactiveValues(
+      cash = 10000,
+      shares = 0,
+      cost_basis = 0,
+      start = FALSE,
+      end = TRUE,
+      result = "Break Even",
+      message = "Click START to begin.", 
+      date = ""
+    )
+
+    current_price <- reactive({newStocks$close[max(1, graph$index)]}) # current_price corresponds to the graph's price
+    
+    # Selecting a day  
+    select_window <- function() {
+      if(values$date == ""){
+        day <- stocks[sample(nrow(stocks), 1), ] # get a day 
+      }else{ # get the next day that we already got from the beginning 
+        if(which(stocks$date == values$date) + 1 > dim(stocks)[1]){ # in case it's the last day, the app won't crash
+          newDate = 1
+        }else{
+          newDate <- which(stocks$date == values$date) + 1
+        }
+        day <- stocks[newDate, ]
+      }
+      values$date = day$date
+      
+      # Generate 29 prices between the daily low and high
+      prices <- round(runif(29, min = day$low, max = day$high), 2)
+        
+      # Set open and close price and for there to be a high and low price somewhere randomly 
+      prices[1] <- day$open
+      prices[29] <- day$close
+      prices[sample(2:28, 2)] <- c(day$high, day$low)
+      
+      # Create the simulated dataset
+      newStocks <- day[rep(1, 29), ]
+      newStocks$close <- round(prices, 2)
+      newStocks$id <- 1:29 
+        
+      return(newStocks)
+    }
+    
+    money <- function(amount) { # make it negative, 2 digits, with "," and "$" 
+      sign <- ifelse(amount < 0, "-", "")
+      paste0(sign, "$", formatC(abs(amount), digits = 2, format = "f", big.mark = ","))
+    }
+
+    can_trade <- function() {
+      if (!values$start || values$end) {
+        values$message <- "Start a game before trading."
+        return(FALSE)
+      }else{
+        return(TRUE) 
+      }
+    }
+
+    buy <- function() {
+      if(can_trade()){
+        quantity <- input$quantity
+        price <- current_price()
+        cost <- quantity * price
+        if (cost > values$cash) {
+          values$message <- "Not enough available cash."
+          return(NULL)
+        }else{
+          values$cash <- values$cash - cost
+          values$shares <- values$shares + quantity
+          values$cost_basis <- values$cost_basis + cost 
+          values$message <- paste("Bought", quantity, "share(s) at", money(price))
+        }
+      }else{
+        return(NULL)
+      }
+    }
+
+    sell <- function() {
+      if(can_trade()){
+        quantity <- input$quantity
+        price <- current_price()
+        if (quantity > values$shares) {
+          values$message <- "You cannot sell more shares than you own."
+          return(NULL)
+        }
+        
+        # Remove the average acquisition cost of the shares sold.
+        average_cost <- values$cost_basis / values$shares 
+        sold_cost <- quantity * average_cost 
+        amount <- quantity * price 
+        
+        values$cash <- values$cash + amount # add the amount sold (cash) to cash 
+        values$shares <- values$shares - quantity # remove that quantity that was sold 
+        
+        values$cost_basis <- values$cost_basis - sold_cost
+        # ^ Cost_basis is going to change if we sell "all" our shares partially 
+        if(values$shares == 0){
+          values$cost_basis = 0 # R has round off errors so this reset to 0 instead of some funky number
+        } 
+        
+        values$message <- paste("Sold", quantity, "share(s) at", money(price))
+      }else return(NULL)
+    }
+
+    startgame <- function() {
+        graph$index <- 1 
+        graph$running <- TRUE 
+        newStocks <<- select_window()
+        values$shares <- 0
+        values$cost_basis <- 0
+        values$start <- TRUE
+        values$end <- FALSE
+        values$result <- "Break Even"
+        values$message <- "Market is open. Buy or sell shares."
+    }
+
+    endgame <- function() {
+      graph$running <- FALSE
+      # Liquidate remaining shares at the last displayed price.
+      values$cash <- balance()
+      values$shares <- 0
+      values$cost_basis <- 0
+      if (round(total_profit(), 2) > 0) {
+        values$result <- "Won"
+      }else if (round(total_profit(), 2) < 0) {
+        values$result <- "Lost"
+      }else {
+        values$result <- "Broke Even"
+      }
+      values$message <- paste("Result:", values$result, " | Total realized profit: ", money(total_profit()))
+      values$end <- TRUE
+      values$start <- FALSE
+      # creating an ending screen
+      
+      #win or loss text box 
+      text <- ""
+      
+      profit <- round(total_profit(), 2) #avoiding rounding errors
+      if (profit > 0){
+        text <- "Congratulations, you win!"
+      } else if (profit < 0) {
+        text <- "You lose :("
+      } else{
+        text <- "You broke even.. phew!"
+      }
+      
+      #ui for end screen 
+      showModal(modalDialog(
+        title = text, #you win or you lose text
+        easyClose = FALSE,
+        p(paste("Total Realized Profit:", money(profit))), #end statistic
+        footer = actionButton("play_again", "Play Again") #play again button
+        
+      ))
+      
+    }
+
+    observeEvent(input$start, {
+      if(values$start || !values$end){
+        values$message <- "Please end the game first."
+      }else{
+        startgame()
+      }
+      }
+    )
+    
+    observeEvent(input$buy, {buy()})
+    observeEvent(input$sell, {sell()})
+    observeEvent(input$end, {
+      if (values$start){ # if the game actually started 
+        endgame()
+      } else { values$message <- "Start a game first." }
+    })
+
+    # timer stops at the last price; finalize the game automatically.
+    observe({
+      if (values$start && !values$end &&
+          graph$index == 29 && !graph$running) {
+        endgame()
+      }
+    })
+    
+    #play again button for ending screen
+    observeEvent(input$play_again, {
+      removeModal()
+      
+      #manually resets everything to begin a new round
+      graph$index <- 0
+      graph$running <- FALSE
+      values$cash <- 10000 
+      values$message <- "Click START to begin."
+    })
+    
+
+    # Render all the stuff
+    output$balance <- renderText({money(balance())})
+    output$price <- renderText({if (graph$index == 0) "---" else money(current_price())})
+    output$cash <- renderText({money(values$cash)})
+    output$shares <- renderText({values$shares})
+    output$totalpnl <- renderText({money(total_profit())})
+    output$pnl <- renderText({money(pnl())})
+    output$message <- renderText({values$message})
+    output$cost <- renderText({
+      if (!values$start){
+        "Total Cost: ---"
+      }else{ 
+        paste("Total Cost:", money(input$quantity * current_price()))
+      }
+    })
+    output$date <- renderText({
+      if (values$date == "") {
+        "Trading Date: ---"
+      } else {
+        paste("Trading Date:", values$date)
+      }
+    })
+    
+}
+
+# Run the application
+shinyApp(ui = ui, server = server)
+```
